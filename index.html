@@ -25,7 +25,7 @@
     --bg: #0a0d0e; --panel: #12171a; --ink: #d9d7cd; --muted: #8b9294;
     --accent: #c8a04a; --accent-ink: #0a0d0e; --line: #6d5a2f;
     --mark: #c8a04a; --mark-ink: #0a0d0e;
-    --danger: #e0776b; --warn: #c8a04a; --solid: #d9d7cd; --on-solid: #0a0d0e;
+    --danger: #e0776b; --warn: #c8a04a; --similar: #6cb4e4; --solid: #d9d7cd; --on-solid: #0a0d0e;
     --sans: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, Consolas, monospace;
     --ease: cubic-bezier(.2,.8,.2,1);
@@ -81,6 +81,21 @@
   .field input:focus, .edit-fields input:focus { outline: 3px solid var(--accent); outline-offset: 0; border-color: var(--ink); }
   .edit-fields { grid-column: 1 / -1; display: grid; gap: 10px; }
   .field input.code-input, .edit-fields input.code-input { font-family: var(--mono); }
+
+  /* 重複／相似亂碼提醒：完全相同＝紅色，相似＝藍色 */
+  .dup-hint { --c: var(--similar); display: grid; gap: 8px; margin: -4px 0 16px; padding: 12px 14px; border-left: 4px solid var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); animation: drop .2s var(--ease); }
+  .dup-hint[hidden] { display: none; }
+  .dup-hint.exact { --c: var(--danger); }
+  .dup-hint h3 { margin: 0; color: var(--c); font-size: .9375rem; font-weight: 900; }
+  .dup-hint ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .dup-hint li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  .dup-hint .dup-name { font-weight: 700; }
+  .dup-hint .dup-code { font: 500 .875rem/1.5 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+  .dup-hint .dup-tag { padding: 1px 8px; font-size: .75rem; font-weight: 700; color: var(--bg); background: var(--tc, var(--similar)); }
+  .dup-hint .dup-tag.exact { --tc: var(--danger); }
+  .field input.code-input.dup-exact, .edit-fields input.code-input.dup-exact { border-color: var(--danger); }
+  .field input.code-input.dup-similar, .edit-fields input.code-input.dup-similar { border-color: var(--similar); }
+  .edit-fields .dup-hint { margin: 0; }
 
   /* 按鈕 */
   button { min-height: 48px; padding: 10px 20px; border: 2px solid var(--solid); border-radius: 0; background: var(--solid); color: var(--on-solid); font: 700 1rem/1.3 var(--sans); cursor: pointer; transition: transform .15s var(--ease), background-color .15s, color .15s; }
@@ -175,6 +190,7 @@
         <label class="field">名字<input id="addName" type="text" autocomplete="off"></label>
         <label class="field">匿名亂碼（開頭的 [ 可不輸入）<input id="addCode" class="code-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
       </div>
+      <div id="dupHint" class="dup-hint" role="status" aria-live="polite" hidden></div>
       <div class="btn-row">
         <button id="addBtn" data-icon="plus" type="submit">新增</button>
         <button id="addPendingBtn" data-icon="clock" class="secondary" type="button">加入待確認</button>
@@ -649,6 +665,7 @@ async function loadEntries() {
 
 /* 三張列表的統一渲染入口（編輯狀態切換、新增、刪除、確認都呼叫它，三張一起同步） */
 function renderAll() {
+  renderDupHint();
   renderResults();
   renderPending();
   renderRecent();
@@ -917,7 +934,10 @@ function buildEditRow(item) {
   const codeInput = document.createElement("input");
   codeInput.type = "text"; codeInput.value = draft.code; codeInput.ariaLabel = "匿名亂碼"; codeInput.placeholder = "匿名亂碼"; codeInput.className = "code-input";
   nameInput.oninput = () => { draft.name = nameInput.value; };
-  codeInput.oninput = () => { draft.code = codeInput.value; };
+  const dupBox = document.createElement("div");
+  dupBox.className = "dup-hint"; dupBox.hidden = true;
+  dupBox.setAttribute("role", "status"); dupBox.setAttribute("aria-live", "polite");
+  codeInput.oninput = () => { draft.code = codeInput.value; renderDupHint(codeInput, dupBox, item.id); };
   box.onkeydown = e => {
     if (e.isComposing || e.target.tagName !== "INPUT") return; // 中文選字中的 Enter 不算送出
     if (e.key === "Enter") saveBtn.click();
@@ -941,7 +961,9 @@ function buildEditRow(item) {
   actions.appendChild(cancelBtn);
   box.appendChild(nameInput);
   box.appendChild(codeInput);
+  box.appendChild(dupBox);
   box.appendChild(actions);
+  renderDupHint(codeInput, dupBox, item.id); // 重繪時保留提醒
   li.appendChild(box);
   return li;
 }
@@ -960,15 +982,92 @@ async function addEntry(pending = false) {
   if (!code) { showToast("匿名亂碼不能空白"); return; }
   if (!code.startsWith("[")) code = "[" + code; // 沒有 [ 就自動補（不補 ]）
 
+  const dups = renderDupHint();
+  const exact = dups.find(f => f.level === "exact");
+  if (exact) { showToast(`此匿名亂碼已存在（${exact.item.name}）`); codeEl.focus(); return; }
+  if (dups.length && !(await showConfirm(`有 ${dups.length} 筆相似的匿名亂碼（例如「${dups[0].item.name}」${dups[0].item.code}），仍要新增嗎？`))) return;
+
   const { error } = await db.from("entries").insert({ name, code, pending });
   if (error) {
     showToast(error.code === "23505" ? "此匿名亂碼已存在" : "新增失敗：" + error.message);
     return;
   }
   nameEl.value = ""; codeEl.value = "";
+  renderDupHint();
   nameEl.focus();
   showToast(pending ? "已加入待確認" : "新增成功");
   loadEntries();
+}
+
+
+/* ---------- 重複／相似亂碼檢查（管理員新增時即時提醒） ----------
+   完全相同：紅色；相似（只差大小寫、外形易混淆字元、差 1~2 個字、或互相包含）：藍色 */
+function codeCore(code) { return cleanCode(code).replace(/^\[/, "").replace(/\]$/, ""); }
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      rowMin = Math.min(rowMin, cur[j]);
+    }
+    if (rowMin > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+function findDuplicates(input, excludeId = null) {
+  const q = codeCore(input);
+  if (q.length < 4) return [];
+  const qn = norm(q), ql = lookalike(q);
+  const out = [];
+  for (const item of entries) {
+    if (item.id === excludeId) continue; // 編輯時不跟自己比
+    const c = codeCore(item.code);
+    let level = null, reason = "";
+    if (c === q) { level = "exact"; reason = "完全相同"; }
+    else if (norm(c) === qn) { level = "similar"; reason = "只差大小寫"; }
+    else if (lookalike(c) === ql) { level = "similar"; reason = "易看錯的字元"; }
+    else {
+      const d = editDistance(qn, norm(c), 2);
+      if (d <= 2 && Math.min(q.length, c.length) >= 6) { level = "similar"; reason = `差 ${d} 個字`; }
+      else if (Math.min(q.length, c.length) >= 5 && (norm(c).includes(qn) || qn.includes(norm(c)))) { level = "similar"; reason = "互相包含"; }
+    }
+    if (level) out.push({ item, level, reason });
+  }
+  return out.sort((a, b) => (a.level === "exact" ? 0 : 1) - (b.level === "exact" ? 0 : 1)).slice(0, 6);
+}
+/* input：亂碼輸入框；box：提醒框；excludeId：編輯中那筆的 id（不跟自己比） */
+function renderDupHint(input = document.getElementById("addCode"), box = document.getElementById("dupHint"), excludeId = null) {
+  if (!box || !input) return [];
+  const found = findDuplicates(input.value, excludeId);
+  const hasExact = found.some(f => f.level === "exact");
+  input.classList.toggle("dup-exact", hasExact);
+  input.classList.toggle("dup-similar", !hasExact && found.length > 0);
+  if (!found.length) { box.hidden = true; box.replaceChildren(); return found; }
+  box.className = "dup-hint" + (hasExact ? " exact" : "");
+  const h = document.createElement("h3");
+  h.textContent = hasExact ? "這個匿名亂碼已經在資料裡了" : "資料裡有相似的匿名亂碼，請確認不是同一個";
+  const ul = document.createElement("ul");
+  for (const f of found) {
+    const li = document.createElement("li");
+    const tag = document.createElement("span");
+    tag.className = "dup-tag" + (f.level === "exact" ? " exact" : "");
+    tag.textContent = f.reason;
+    const name = document.createElement("span");
+    name.className = "dup-name";
+    name.textContent = f.item.name + (f.item.pending ? "（待確認）" : "");
+    const code = document.createElement("span");
+    code.className = "dup-code";
+    code.textContent = f.item.code;
+    li.append(tag, name, code);
+    ul.appendChild(li);
+  }
+  box.replaceChildren(h, ul);
+  box.hidden = false;
+  return found;
 }
 
 
@@ -992,6 +1091,15 @@ async function saveEdit(id, newName, newCode) {
   if (!newName) { showToast("名字不能空白"); return; }
   if (!newCode) { showToast("匿名亂碼不能空白"); return; }
   if (!newCode.startsWith("[")) newCode = "[" + newCode;
+
+  // 亂碼有改動時才檢查重複／相似（不跟自己比）
+  const original = entries.find(e => e.id === id);
+  if (!original || original.code !== newCode) {
+    const dups = findDuplicates(newCode, id);
+    const exact = dups.find(f => f.level === "exact");
+    if (exact) { showToast(`此匿名亂碼已存在（${exact.item.name}）`); return; }
+    if (dups.length && !(await showConfirm(`有 ${dups.length} 筆相似的匿名亂碼（例如「${dups[0].item.name}」${dups[0].item.code}），仍要儲存嗎？`))) return;
+  }
 
   const { error } = await db.from("entries").update({ name: newName, code: newCode }).eq("id", id);
   if (error) {
@@ -1138,6 +1246,7 @@ async function init() {
   const addBtns = [document.getElementById("addBtn"), document.getElementById("addPendingBtn")];
   document.getElementById("addForm").addEventListener("submit", e => { e.preventDefault(); withBusy(addBtns, () => addEntry(false)); });
   addBtns[1].addEventListener("click", () => withBusy(addBtns, () => addEntry(true)));
+  document.getElementById("addCode").addEventListener("input", renderDupHint);
   document.getElementById("adminBtn").addEventListener("click", toggleAdmin);
   document.getElementById("loginForm").addEventListener("submit", e => { e.preventDefault(); withBusy([document.getElementById("loginSubmit")], doLogin); });
 
