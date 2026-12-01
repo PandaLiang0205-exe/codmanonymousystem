@@ -1246,7 +1246,7 @@ async function init() {
   const addBtns = [document.getElementById("addBtn"), document.getElementById("addPendingBtn")];
   document.getElementById("addForm").addEventListener("submit", e => { e.preventDefault(); withBusy(addBtns, () => addEntry(false)); });
   addBtns[1].addEventListener("click", () => withBusy(addBtns, () => addEntry(true)));
-  document.getElementById("addCode").addEventListener("input", renderDupHint);
+  document.getElementById("addCode").addEventListener("input", () => renderDupHint());
   document.getElementById("adminBtn").addEventListener("click", toggleAdmin);
   document.getElementById("loginForm").addEventListener("submit", e => { e.preventDefault(); withBusy([document.getElementById("loginSubmit")], doLogin); });
 
